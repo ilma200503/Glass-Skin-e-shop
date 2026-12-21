@@ -1,22 +1,46 @@
-/**
- * Glass Skin – Hudtypsquiz
- * Frågor, poängräkning och resultat.
- * Produkterna kopplas till Shopifys API i nästa steg.
- */
-(() => {
-  /**
-   * @typedef {'torr' | 'fet' | 'kombinerad' | 'kanslig'} SkinType
-   * @typedef {{ name: string, tag: string, description: string }} SkinTypeInfo
-   * @typedef {Partial<Record<SkinType, number>>} Points
-   * @typedef {{ text: string, points: Points }} Answer
-   * @typedef {{ question: string, answers: Answer[] }} Question
-   * @typedef {Record<SkinType, number>} Scores
-   */
+// Glass Skin – Hudtypsquiz
+// Frågor, poängräkning, resultat och produktrekommendationer via Shopify Storefront API (GraphQL)
 
-  /**
-   * De fyra hudtyperna. "tag" matchar taggarna på produkterna i Shopify-admin.
-   * @type {Record<SkinType, SkinTypeInfo>}
-   */
+(() => {
+  // Typer för VS Code (JSDoc)
+  /** @typedef {'torr' | 'fet' | 'kombinerad' | 'kanslig'} SkinType */
+  /** @typedef {{ name: string, tag: string, description: string }} SkinTypeInfo */
+  /** @typedef {Partial<Record<SkinType, number>>} Points */
+  /** @typedef {{ text: string, points: Points }} Answer */
+  /** @typedef {{ question: string, answers: Answer[] }} Question */
+  /** @typedef {Record<SkinType, number>} Scores */
+  /** @typedef {{ amount: string, currencyCode: string }} Price */
+  /** @typedef {{ title: string, handle: string, featuredImage: { url: string, altText: string | null } | null, priceRange: { minVariantPrice: Price } }} Product */
+  /** @typedef {{ shopDomain: string, token: string }} ApiConfig */
+
+  // Inställningar för API:t
+  const API_VERSION = '2026-10';
+  const PRODUCT_LIMIT = 8;
+
+  // GraphQL-frågan: hämta produkter som matchar en sökning (t.ex. "tag:hudtyp-torr")
+  const PRODUCTS_QUERY = `
+    query ProductsBySkinType($query: String!, $first: Int!) {
+      products(first: $first, query: $query) {
+        nodes {
+          title
+          handle
+          featuredImage {
+            url
+            altText
+          }
+          priceRange {
+            minVariantPrice {
+              amount
+              currencyCode
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  // De fyra hudtyperna. "tag" matchar taggarna på produkterna i Shopify-admin.
+  /** @type {Record<SkinType, SkinTypeInfo>} */
   const SKIN_TYPES = {
     torr: {
       name: 'Torr hud',
@@ -44,10 +68,8 @@
     },
   };
 
-  /**
-   * Varje svar ger poäng till en eller flera hudtyper.
-   * @type {Question[]}
-   */
+  // Varje svar ger poäng till en eller flera hudtyper
+  /** @type {Question[]} */
   const QUESTIONS = [
     {
       question: 'Hur känns huden ett par timmar efter att du tvättat den?',
@@ -87,16 +109,16 @@
     },
   ];
 
-  /**
-   * Skapar ett poängobjekt där alla hudtyper börjar på 0
-   * @returns {Scores}
-   */
+  // Poängräkning
+
+  // Skapar ett poängobjekt där alla hudtyper börjar på 0
+  /** @returns {Scores} */
   function createEmptyScores() {
     return { torr: 0, fet: 0, kombinerad: 0, kanslig: 0 };
   }
 
+  // Hittar hudtypen med flest poäng
   /**
-   * Hittar hudtypen med flest poäng
    * @param {Scores} scores
    * @returns {SkinType}
    */
@@ -105,29 +127,169 @@
     return types.reduce((best, type) => (scores[type] > scores[best] ? type : best));
   }
 
+  // API-anrop
+
+  // Hämtar produkter med en viss tagg från Shopify Storefront API
   /**
-   * Tillfällig version – byts ut mot ett riktigt API-anrop i nästa steg
-   * @param {SkinType} skinType
-   * @param {HTMLElement} container
+   * @param {string} tag
+   * @param {ApiConfig} config
+   * @returns {Promise<Product[]>}
    */
-  function loadProducts(skinType, container) {
-    container.innerHTML = `
-      <p class="skin-quiz__message" style="grid-column: 1 / -1;">
-        Här visas snart produkter för ${SKIN_TYPES[skinType].name.toLowerCase()} 🧴
-      </p>
-    `;
+  async function fetchProductsByTag(tag, config) {
+    /** @type {Record<string, string>} */
+    const headers = { 'Content-Type': 'application/json' };
+
+    // Token skickas bara med om den är ifylld i temaredigeraren
+    if (config.token) {
+      headers['X-Shopify-Storefront-Access-Token'] = config.token;
+    }
+
+    const response = await fetch(`https://${config.shopDomain}/api/${API_VERSION}/graphql.json`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        query: PRODUCTS_QUERY,
+        variables: { query: `tag:${tag}`, first: PRODUCT_LIMIT },
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Shopify svarade med status ${response.status}`);
+    }
+
+    const result = await response.json();
+
+    // GraphQL kan svara 200 OK men ändå skicka med fel i "errors"
+    if (result.errors) {
+      throw new Error(result.errors[0]?.message ?? 'Okänt fel från Shopify');
+    }
+
+    return result.data.products.nodes;
   }
 
+  // Visning av produkter
+
+  // Formaterar ett pris, t.ex. "249,00 kr"
   /**
-   * Startar ett quiz i en sektion
-   * @param {HTMLElement} root
+   * @param {Price} price
+   * @returns {string}
    */
+  function formatPrice(price) {
+    return new Intl.NumberFormat('sv-SE', {
+      style: 'currency',
+      currency: price.currencyCode,
+    }).format(Number(price.amount));
+  }
+
+  // Ber Shopifys bild-CDN om en mindre version av bilden så att sidan laddar snabbare
+  /**
+   * @param {string} url
+   * @param {number} width
+   * @returns {string}
+   */
+  function getSizedImageUrl(url, width) {
+    const imageUrl = new URL(url);
+    imageUrl.searchParams.set('width', String(width));
+    return imageUrl.toString();
+  }
+
+  // Skapar ett klickbart produktkort
+  /**
+   * @param {Product} product
+   * @returns {HTMLAnchorElement}
+   */
+  function createProductCard(product) {
+    const card = document.createElement('a');
+    card.className = 'skin-quiz__product';
+    card.href = `/products/${product.handle}`;
+
+    if (product.featuredImage) {
+      const image = document.createElement('img');
+      image.src = getSizedImageUrl(product.featuredImage.url, 400);
+      image.alt = product.featuredImage.altText ?? product.title;
+      image.width = 400;
+      image.height = 400;
+      image.loading = 'lazy';
+      card.appendChild(image);
+    }
+
+    const title = document.createElement('p');
+    title.className = 'skin-quiz__product-title';
+    title.textContent = product.title;
+
+    const price = document.createElement('p');
+    price.className = 'skin-quiz__product-price';
+    price.textContent = formatPrice(product.priceRange.minVariantPrice);
+
+    card.append(title, price);
+    return card;
+  }
+
+  // Visar ett kort meddelande i produktytan (laddar, tomt, fel)
+  /**
+   * @param {HTMLElement} container
+   * @param {string} text
+   */
+  function showMessage(container, text) {
+    const message = document.createElement('p');
+    message.className = 'skin-quiz__message';
+    message.textContent = text;
+    container.replaceChildren(message);
+  }
+
+  // Hämtar och visar produkter för en hudtyp
+  /**
+   * @param {SkinType} skinType
+   * @param {HTMLElement} container
+   * @param {ApiConfig} config
+   */
+  async function loadProducts(skinType, container, config) {
+    showMessage(container, 'Hämtar dina produkter… ✨');
+
+    try {
+      const products = await fetchProductsByTag(SKIN_TYPES[skinType].tag, config);
+
+      if (products.length === 0) {
+        showMessage(container, 'Vi hittade inga produkter för din hudtyp just nu 🧴');
+        return;
+      }
+
+      container.replaceChildren(...products.map(createProductCard));
+    } catch (error) {
+      console.error('[Glass Skin quiz] Kunde inte hämta produkter:', error);
+      showMessage(container, 'Hoppsan! Vi kunde inte hämta produkterna just nu. Försök igen om en stund 😕');
+    }
+  }
+
+  // Analys
+
+  // Skickar en händelse till Google Tag Manager när quizet är klart
+  /** @param {SkinType} skinType */
+  function trackQuizCompleted(skinType) {
+    const win = /** @type {Window & { dataLayer?: Record<string, unknown>[] }} */ (window);
+    win.dataLayer = win.dataLayer || [];
+    win.dataLayer.push({
+      event: 'quiz_completed',
+      skin_type: skinType,
+    });
+  }
+
+  // Själva quizet
+
+  // Startar ett quiz i en sektion
+  /** @param {HTMLElement} root */
   function initQuiz(root) {
     if (root.dataset.quizReady === 'true') return;
     root.dataset.quizReady = 'true';
 
     const content = /** @type {HTMLElement} */ (root.querySelector('[data-quiz-content]'));
     const progressBar = /** @type {HTMLElement} */ (root.querySelector('[data-quiz-progress]'));
+
+    /** @type {ApiConfig} */
+    const config = {
+      shopDomain: root.dataset.shopDomain ?? '',
+      token: root.dataset.storefrontToken ?? '',
+    };
 
     let currentIndex = 0;
     let scores = createEmptyScores();
@@ -202,8 +364,9 @@
       const productsContainer = /** @type {HTMLElement} */ (content.querySelector('[data-quiz-products]'));
       const restartButton = /** @type {HTMLElement} */ (content.querySelector('.skin-quiz__restart'));
 
-      loadProducts(skinType, productsContainer);
       restartButton.addEventListener('click', restart);
+      trackQuizCompleted(skinType);
+      loadProducts(skinType, productsContainer, config);
     }
 
     function restart() {
@@ -215,10 +378,8 @@
     renderQuestion();
   }
 
-  /**
-   * Startar alla quiz inom ett visst område på sidan
-   * @param {ParentNode} [scope]
-   */
+  // Startar alla quiz inom ett visst område på sidan
+  /** @param {ParentNode} [scope] */
   function initAll(scope = document) {
     scope.querySelectorAll('[data-skin-quiz]').forEach((element) => {
       initQuiz(/** @type {HTMLElement} */ (element));

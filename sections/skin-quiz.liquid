@@ -1,10 +1,16 @@
 {% comment %}
   Glass Skin – Hudtypsquiz
   Sektionen innehåller quizets struktur och stil.
-  Logiken (frågor, poäng, resultat) ligger i assets/skin-quiz.js
+  Logiken (frågor, poäng, resultat, API-anrop) ligger i assets/skin-quiz.js
 {% endcomment %}
 
-<div class="skin-quiz" id="skin-quiz-{{ section.id }}" data-skin-quiz>
+<div
+  class="skin-quiz"
+  id="skin-quiz-{{ section.id }}"
+  data-skin-quiz
+  data-shop-domain="{{ shop.permanent_domain }}"
+  data-storefront-token="{{ section.settings.storefront_token | escape }}"
+>
   <div class="skin-quiz__card">
     <p class="skin-quiz__eyebrow">{{ section.settings.eyebrow }}</p>
     <h2 class="skin-quiz__title">{{ section.settings.heading }}</h2>
@@ -132,6 +138,11 @@
     display: block;
     color: inherit;
     text-decoration: none;
+    transition: transform 0.2s ease;
+  }
+
+  .skin-quiz__product:hover {
+    transform: translateY(-4px);
   }
 
   .skin-quiz__product img {
@@ -154,7 +165,9 @@
   }
 
   .skin-quiz__message {
-    margin: 24px 0;
+    grid-column: 1 / -1;
+    margin: 8px 0;
+    text-align: center;
     opacity: 0.7;
   }
 
@@ -189,8 +202,15 @@
       "id": "intro",
       "label": "Introtext",
       "default": "Svara på fyra snabba frågor så hittar vi produkterna som passar just din hud."
+    },
+    {
+      "type": "text",
+      "id": "storefront_token",
+      "label": "Storefront API-token (valfritt)",
+      "info": "Behövs bara om produkterna inte laddas utan token. Hämtas via säljkanalen Headless."
     }
-  ],
+  ]
+  ,
   "presets": [
     {
       "name": "Hudtypsquiz"
